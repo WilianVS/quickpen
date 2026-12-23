@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.IO;
 using System.Runtime.InteropServices;
 using System.Threading;
 using System.Windows;
@@ -31,6 +32,12 @@ namespace QuickPen
         Transparent,
         DarkBoard,
         WhiteBoard
+    }
+
+    public enum UiStyle
+    {
+        Ios,
+        Classic
     }
 
     internal enum ActionType
@@ -92,6 +99,7 @@ namespace QuickPen
         private BoardMode _boardMode = BoardMode.Transparent;
         private bool _inkVisible = true;
         private bool _obsStealth = false;
+        private UiStyle _uiStyle = UiStyle.Ios;
 
         private readonly Stack<HistoryAction> _undoStack = new Stack<HistoryAction>();
         private readonly Stack<HistoryAction> _redoStack = new Stack<HistoryAction>();
@@ -102,9 +110,59 @@ namespace QuickPen
         public BoardMode CurrentBoardMode { get { return _boardMode; } }
         public bool InkVisible { get { return _inkVisible; } }
         public bool ObsStealth { get { return _obsStealth; } }
+        public UiStyle CurrentUiStyle { get { return _uiStyle; } }
+
+        private static string GetPrefsPath()
+        {
+            string appData = Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData);
+            return System.IO.Path.Combine(appData, "QuickPen", "theme.txt");
+        }
+
+        private void LoadStylePreference()
+        {
+            try
+            {
+                string path = GetPrefsPath();
+                if (File.Exists(path))
+                {
+                    string val = File.ReadAllText(path).Trim();
+                    if (string.Equals(val, "Classic", StringComparison.OrdinalIgnoreCase))
+                    {
+                        _uiStyle = UiStyle.Classic;
+                    }
+                    else
+                    {
+                        _uiStyle = UiStyle.Ios;
+                    }
+                }
+            }
+            catch
+            {
+                _uiStyle = UiStyle.Ios;
+            }
+        }
+
+        private void SaveStylePreference()
+        {
+            try
+            {
+                string path = GetPrefsPath();
+                string dir = System.IO.Path.GetDirectoryName(path);
+                if (!string.IsNullOrEmpty(dir) && !Directory.Exists(dir))
+                {
+                    Directory.CreateDirectory(dir);
+                }
+                File.WriteAllText(path, _uiStyle == UiStyle.Classic ? "Classic" : "Ios");
+            }
+            catch
+            {
+            }
+        }
 
         public void Initialize()
         {
+            LoadStylePreference();
+
             Overlay = new OverlayWindow(this);
             Toolbar = new ToolbarWindow(this);
 
@@ -114,6 +172,17 @@ namespace QuickPen
             SetTool(ToolMode.Cursor);
             ApplyBoardMode();
             Toolbar.RefreshUI();
+        }
+
+        public void ToggleUiStyle()
+        {
+            _uiStyle = (_uiStyle == UiStyle.Ios) ? UiStyle.Classic : UiStyle.Ios;
+            SaveStylePreference();
+            if (Toolbar != null)
+            {
+                Toolbar.RebuildForStyle();
+                Toolbar.RefreshUI();
+            }
         }
 
         public void SetTool(ToolMode tool)
@@ -490,7 +559,6 @@ namespace QuickPen
                 }
                 else
                 {
-                    // Alpha=1 captures mouse input everywhere while staying visually transparent in OBS and on screen.
                     Background = new SolidColorBrush(Color.FromArgb(1, 0, 0, 0));
                 }
             }
@@ -610,7 +678,6 @@ namespace QuickPen
                 pl.StrokeStartLineCap = PenLineCap.Round;
                 pl.StrokeEndLineCap = PenLineCap.Round;
                 pl.Points.Add(pos);
-                // Add a tiny second point so single clicks render a crisp dot.
                 pl.Points.Add(new Point(pos.X + 0.1, pos.Y + 0.1));
                 _activePolyline = pl;
                 InkCanvas.Children.Add(pl);
@@ -666,8 +733,8 @@ namespace QuickPen
                 Rectangle r = new Rectangle();
                 r.Stroke = GetStrokeBrush(false);
                 r.StrokeThickness = size;
-                r.RadiusX = 4;
-                r.RadiusY = 4;
+                r.RadiusX = 6;
+                r.RadiusY = 6;
                 r.Width = 0;
                 r.Height = 0;
                 Canvas.SetLeft(r, pos.X);
@@ -927,14 +994,14 @@ namespace QuickPen
             tb.CaretBrush = Brushes.White;
             tb.Background = Brushes.Transparent;
             tb.BorderThickness = new Thickness(0);
-            tb.Padding = new Thickness(4, 2, 4, 2);
+            tb.Padding = new Thickness(6, 3, 6, 3);
             tb.AcceptsReturn = false;
 
             Border host = new Border();
-            host.Background = new SolidColorBrush(Color.FromArgb(0xDC, 0x16, 0x18, 0x20));
-            host.BorderBrush = new SolidColorBrush(Color.FromArgb(0xAA, 0x3B, 0x82, 0xF6));
+            host.Background = new SolidColorBrush(Color.FromArgb(0xDC, 0x1C, 0x1C, 0x1E));
+            host.BorderBrush = new SolidColorBrush(Color.FromArgb(0xCC, 0x00, 0x7A, 0xFF));
             host.BorderThickness = new Thickness(1.5);
-            host.CornerRadius = new CornerRadius(6);
+            host.CornerRadius = new CornerRadius(12);
             host.Padding = new Thickness(4, 2, 4, 2);
             host.Child = tb;
 
@@ -1190,8 +1257,10 @@ namespace QuickPen
         private IntPtr _hwnd = IntPtr.Zero;
         private HwndSource _hwndSource;
         private bool _collapsed = false;
+        private bool _initialPositioned = false;
 
         private Border _modeBadge;
+        private Ellipse _modeDot;
         private TextBlock _modeBadgeText;
         private StackPanel _bodyPanel;
         private Button _collapseBtn;
@@ -1205,16 +1274,25 @@ namespace QuickPen
         private Button _eyeBtn;
         private Button _boardBtn;
         private Button _obsBtn;
+        private Button _styleBtn;
         private TextBlock _sizeLabel;
 
-        private static readonly Brush AccentBrush = CreateBrush(0xFF, 0x3B, 0x82, 0xF6);
+        // Shared & Classic brushes
+        private static readonly Brush ClassicAccentBrush = CreateBrush(0xFF, 0x3B, 0x82, 0xF6);
         private static readonly Brush ButtonIdleBrush = CreateBrush(0x00, 0x00, 0x00, 0x00);
-        private static readonly Brush ButtonHoverBrush = CreateBrush(0x28, 0xFF, 0xFF, 0xFF);
-        private static readonly Brush StealthOnBrush = CreateBrush(0xFF, 0x93, 0x33, 0xEA);
-        private static readonly Brush DrawBadgeBrush = CreateBrush(0xFF, 0x16, 0xA3, 0x4A);
-        private static readonly Brush CursorBadgeBrush = CreateBrush(0xFF, 0x37, 0x41, 0x51);
-        private static readonly Brush PanelBgBrush = CreateBrush(0xEE, 0x18, 0x1A, 0x22);
-        private static readonly Brush PanelBorderBrush = CreateBrush(0x38, 0xFF, 0xFF, 0xFF);
+        private static readonly Brush StealthOnBrush = CreateBrush(0xFF, 0xAF, 0x52, 0xDE);
+        private static readonly Brush ClassicDrawBadgeBrush = CreateBrush(0xFF, 0x16, 0xA3, 0x4A);
+        private static readonly Brush ClassicCursorBadgeBrush = CreateBrush(0xFF, 0x37, 0x41, 0x51);
+        private static readonly Brush ClassicPanelBgBrush = CreateBrush(0xEE, 0x18, 0x1A, 0x22);
+        private static readonly Brush ClassicPanelBorderBrush = CreateBrush(0x38, 0xFF, 0xFF, 0xFF);
+
+        // iOS Frosted Glass brushes
+        private static readonly Brush IosAccentBrush = CreateBrush(0xFF, 0x00, 0x7A, 0xFF);
+        private static readonly Brush IosDrawBadgeBrush = CreateBrush(0xFF, 0x34, 0xC7, 0x59);
+        private static readonly Brush IosPassBadgeBrush = CreateBrush(0x28, 0xFF, 0xFF, 0xFF);
+        private static readonly Brush IosGlassBtnIdle = CreateBrush(0x1C, 0xFF, 0xFF, 0xFF);
+        private static readonly Brush IosCapsuleTrack = CreateBrush(0x16, 0xFF, 0xFF, 0xFF);
+        private static readonly Brush IosWarnAmber = CreateBrush(0xDD, 0xFF, 0x9F, 0x0A);
 
         public ToolbarWindow(AppController controller)
         {
@@ -1229,9 +1307,8 @@ namespace QuickPen
             ResizeMode = ResizeMode.NoResize;
             SizeToContent = SizeToContent.WidthAndHeight;
 
-            BuildUI();
+            RebuildForStyle();
 
-            // Position cleanly on right edge center of primary work area
             Loaded += OnLoaded;
             SourceInitialized += OnSourceInitialized;
             Closing += OnClosing;
@@ -1244,11 +1321,39 @@ namespace QuickPen
             return br;
         }
 
+        private static LinearGradientBrush CreateIosGlassBackground()
+        {
+            LinearGradientBrush lg = new LinearGradientBrush();
+            lg.StartPoint = new Point(0.5, 0.0);
+            lg.EndPoint = new Point(0.5, 1.0);
+            lg.GradientStops.Add(new GradientStop(Color.FromArgb(0xE2, 0x2C, 0x2C, 0x30), 0.0));
+            lg.GradientStops.Add(new GradientStop(Color.FromArgb(0xDA, 0x1C, 0x1C, 0x1F), 0.45));
+            lg.GradientStops.Add(new GradientStop(Color.FromArgb(0xE0, 0x14, 0x14, 0x17), 1.0));
+            lg.Freeze();
+            return lg;
+        }
+
+        private static LinearGradientBrush CreateIosGlassBorder()
+        {
+            LinearGradientBrush lg = new LinearGradientBrush();
+            lg.StartPoint = new Point(0.5, 0.0);
+            lg.EndPoint = new Point(0.5, 1.0);
+            lg.GradientStops.Add(new GradientStop(Color.FromArgb(0x66, 0xFF, 0xFF, 0xFF), 0.0));
+            lg.GradientStops.Add(new GradientStop(Color.FromArgb(0x22, 0xFF, 0xFF, 0xFF), 0.5));
+            lg.GradientStops.Add(new GradientStop(Color.FromArgb(0x30, 0xFF, 0xFF, 0xFF), 1.0));
+            lg.Freeze();
+            return lg;
+        }
+
         private void OnLoaded(object sender, RoutedEventArgs e)
         {
-            Rect work = SystemParameters.WorkArea;
-            Left = work.Right - ActualWidth - 16;
-            Top = work.Top + Math.Max(20, (work.Height - ActualHeight) * 0.5);
+            if (!_initialPositioned)
+            {
+                _initialPositioned = true;
+                Rect work = SystemParameters.WorkArea;
+                Left = work.Right - ActualWidth - 16;
+                Top = work.Top + Math.Max(16, (work.Height - ActualHeight) * 0.5);
+            }
         }
 
         private void OnSourceInitialized(object sender, EventArgs e)
@@ -1261,6 +1366,7 @@ namespace QuickPen
                 _hwndSource.AddHook(WndProc);
             }
             RegisterHotKeys();
+            ApplyObsStealth(_controller.ObsStealth);
         }
 
         private void OnClosing(object sender, System.ComponentModel.CancelEventArgs e)
@@ -1331,12 +1437,435 @@ namespace QuickPen
             return IntPtr.Zero;
         }
 
-        private void BuildUI()
+        public void RebuildForStyle()
+        {
+            _toolButtons.Clear();
+            _colorSwatches.Clear();
+            _sizeButtons.Clear();
+            _modeDot = null;
+
+            if (_controller.CurrentUiStyle == UiStyle.Ios)
+            {
+                BuildIosUI();
+            }
+            else
+            {
+                BuildClassicUI();
+            }
+
+            if (_bodyPanel != null)
+            {
+                _bodyPanel.Visibility = _collapsed ? Visibility.Collapsed : Visibility.Visible;
+            }
+            if (_collapseBtn != null)
+            {
+                _collapseBtn.Content = _collapsed ? "+" : "–";
+            }
+        }
+
+        private static UIElement MakeVectorIcon(string pathData, double size, bool fill, double strokeThickness)
+        {
+            System.Windows.Shapes.Path p = new System.Windows.Shapes.Path();
+            p.Data = Geometry.Parse(pathData);
+            p.Stretch = Stretch.Uniform;
+            p.Width = size;
+            p.Height = size;
+            p.SnapsToDevicePixels = false;
+            if (fill)
+            {
+                p.Fill = Brushes.White;
+            }
+            else
+            {
+                p.Stroke = Brushes.White;
+                p.StrokeThickness = strokeThickness;
+                p.StrokeStartLineCap = PenLineCap.Round;
+                p.StrokeEndLineCap = PenLineCap.Round;
+                p.StrokeLineJoin = PenLineJoin.Round;
+            }
+            return p;
+        }
+
+        private void BuildIosUI()
+        {
+            Border outer = new Border();
+            outer.Margin = new Thickness(14);
+            outer.Background = CreateIosGlassBackground();
+            outer.BorderBrush = CreateIosGlassBorder();
+            outer.BorderThickness = new Thickness(1.0);
+            outer.CornerRadius = new CornerRadius(24);
+            outer.Padding = new Thickness(7, 8, 7, 8);
+
+            DropShadowEffect shadow = new DropShadowEffect();
+            shadow.Color = Colors.Black;
+            shadow.BlurRadius = 26;
+            shadow.ShadowDepth = 6;
+            shadow.Opacity = 0.50;
+            outer.Effect = shadow;
+
+            StackPanel root = new StackPanel();
+            root.Orientation = Orientation.Vertical;
+            root.Width = 64;
+
+            // iOS top grabber bar + collapse dot
+            Grid header = new Grid();
+            header.Cursor = Cursors.SizeAll;
+            header.Background = Brushes.Transparent;
+            header.Margin = new Thickness(0, 0, 0, 6);
+            header.Height = 16;
+            header.MouseLeftButtonDown += delegate(object s, MouseButtonEventArgs e)
+            {
+                if (e.ButtonState == MouseButtonState.Pressed)
+                {
+                    DragMove();
+                }
+            };
+
+            Border grabber = new Border();
+            grabber.Width = 26;
+            grabber.Height = 3.5;
+            grabber.CornerRadius = new CornerRadius(2);
+            grabber.Background = CreateBrush(0x55, 0xFF, 0xFF, 0xFF);
+            grabber.HorizontalAlignment = HorizontalAlignment.Center;
+            grabber.VerticalAlignment = VerticalAlignment.Center;
+            header.Children.Add(grabber);
+
+            _collapseBtn = new Button();
+            _collapseBtn.Content = "–";
+            _collapseBtn.ToolTip = "Collapse / Expand";
+            _collapseBtn.Width = 16;
+            _collapseBtn.Height = 16;
+            _collapseBtn.FontSize = 10;
+            _collapseBtn.Foreground = CreateBrush(0xCC, 0xFF, 0xFF, 0xFF);
+            _collapseBtn.Background = CreateBrush(0x18, 0xFF, 0xFF, 0xFF);
+            _collapseBtn.BorderThickness = new Thickness(0);
+            _collapseBtn.Cursor = Cursors.Hand;
+            _collapseBtn.HorizontalAlignment = HorizontalAlignment.Right;
+            _collapseBtn.Template = BuildRoundedButtonTemplate(8);
+            _collapseBtn.Click += delegate(object s, RoutedEventArgs e)
+            {
+                _collapsed = !_collapsed;
+                _bodyPanel.Visibility = _collapsed ? Visibility.Collapsed : Visibility.Visible;
+                _collapseBtn.Content = _collapsed ? "+" : "–";
+            };
+            header.Children.Add(_collapseBtn);
+            root.Children.Add(header);
+
+            // Live iOS capsule Mode pill
+            _modeBadge = new Border();
+            _modeBadge.CornerRadius = new CornerRadius(11);
+            _modeBadge.Padding = new Thickness(6, 4, 6, 4);
+            _modeBadge.Margin = new Thickness(1, 0, 1, 7);
+            _modeBadge.Cursor = Cursors.Hand;
+            _modeBadge.ToolTip = "Click or press Ctrl+Shift+D to toggle Draw / Click-Through";
+            _modeBadge.MouseLeftButtonDown += delegate(object s, MouseButtonEventArgs e)
+            {
+                _controller.ToggleDrawMode();
+                e.Handled = true;
+            };
+
+            StackPanel modeRow = new StackPanel();
+            modeRow.Orientation = Orientation.Horizontal;
+            modeRow.HorizontalAlignment = HorizontalAlignment.Center;
+
+            _modeDot = new Ellipse();
+            _modeDot.Width = 6;
+            _modeDot.Height = 6;
+            _modeDot.VerticalAlignment = VerticalAlignment.Center;
+            _modeDot.Margin = new Thickness(0, 0, 4, 0);
+            modeRow.Children.Add(_modeDot);
+
+            _modeBadgeText = new TextBlock();
+            _modeBadgeText.FontSize = 9.5;
+            _modeBadgeText.FontWeight = FontWeights.SemiBold;
+            _modeBadgeText.FontFamily = new FontFamily("Segoe UI");
+            _modeBadgeText.Foreground = Brushes.White;
+            _modeBadgeText.VerticalAlignment = VerticalAlignment.Center;
+            modeRow.Children.Add(_modeBadgeText);
+
+            _modeBadge.Child = modeRow;
+            root.Children.Add(_modeBadge);
+
+            // Collapsible body
+            _bodyPanel = new StackPanel();
+            _bodyPanel.Orientation = Orientation.Vertical;
+
+            // Circular iOS vector tool grid (2x4)
+            UniformGrid toolGrid = new UniformGrid();
+            toolGrid.Columns = 2;
+
+            AddIosToolBtn(toolGrid, ToolMode.Cursor,
+                MakeVectorIcon("M4,2 L4,17 L8.5,13 L11.5,19 L14,17.8 L11,12 L16,12 Z", 12, true, 0),
+                "Cursor / Click-Through (Ctrl+Shift+D)");
+            AddIosToolBtn(toolGrid, ToolMode.Pen,
+                MakeVectorIcon("M3,17 L5,12 L14,3 L17,6 L8,15 Z M12.5,4.5 L15.5,7.5", 13, false, 1.6),
+                "Pen (Ctrl+Shift+P)");
+            AddIosToolBtn(toolGrid, ToolMode.Highlighter,
+                MakeVectorIcon("M4,15 L12,7 L16,11 L8,19 Z M2,18 L6,18", 13, false, 1.7),
+                "Highlighter (Ctrl+Shift+H)");
+            AddIosToolBtn(toolGrid, ToolMode.Arrow,
+                MakeVectorIcon("M4,16 L16,4 M9,4 L16,4 L16,11", 12.5, false, 1.8),
+                "Arrow — hold Shift to snap (Ctrl+Shift+A)");
+            AddIosToolBtn(toolGrid, ToolMode.Line,
+                MakeVectorIcon("M4,16 L16,4", 12, false, 1.8),
+                "Line — hold Shift to snap");
+            AddIosToolBtn(toolGrid, ToolMode.Rect,
+                MakeVectorIcon("M3,5 A2,2 0 0 1 5,3 L15,3 A2,2 0 0 1 17,5 L17,15 A2,2 0 0 1 15,17 L5,17 A2,2 0 0 1 3,15 Z", 12.5, false, 1.7),
+                "Rectangle — hold Shift for square (Ctrl+Shift+R)");
+            AddIosToolBtn(toolGrid, ToolMode.Ellipse,
+                MakeVectorIcon("M10,3 A7,7 0 1 0 10,17 A7,7 0 1 0 10,3 Z", 12.5, false, 1.7),
+                "Ellipse — hold Shift for circle");
+            AddIosToolBtn(toolGrid, ToolMode.Text,
+                MakeVectorIcon("M4,4 L16,4 M10,4 L10,16 M7,16 L13,16", 12, false, 1.8),
+                "Text (Ctrl+Shift+T)");
+
+            _bodyPanel.Children.Add(toolGrid);
+
+            // Eraser capsule pill
+            Button eraserBtn = MakeIosPillBtn(null, "Eraser — click or drag over strokes (Ctrl+Shift+E)", 25);
+            StackPanel eraserRow = new StackPanel();
+            eraserRow.Orientation = Orientation.Horizontal;
+            eraserRow.HorizontalAlignment = HorizontalAlignment.Center;
+            UIElement erIcon = MakeVectorIcon("M3,14 L10,7 L16,13 L11,18 L6,18 Z M9,18 L17,18", 11, false, 1.5);
+            eraserRow.Children.Add(erIcon);
+            TextBlock erTxt = new TextBlock();
+            erTxt.Text = " Erase";
+            erTxt.FontSize = 10;
+            erTxt.FontWeight = FontWeights.Medium;
+            erTxt.Foreground = Brushes.White;
+            erTxt.VerticalAlignment = VerticalAlignment.Center;
+            eraserRow.Children.Add(erTxt);
+            eraserBtn.Content = eraserRow;
+            eraserBtn.Click += delegate(object s, RoutedEventArgs e) { _controller.SetTool(ToolMode.Eraser); };
+            _toolButtons[ToolMode.Eraser] = eraserBtn;
+            _bodyPanel.Children.Add(eraserBtn);
+
+            _bodyPanel.Children.Add(MakeIosDivider());
+
+            // Apple PencilKit-style 8 color dots (2x4) inside frosted capsule
+            Border colorTray = new Border();
+            colorTray.Background = IosCapsuleTrack;
+            colorTray.CornerRadius = new CornerRadius(12);
+            colorTray.Padding = new Thickness(3, 4, 3, 4);
+
+            UniformGrid colorGrid = new UniformGrid();
+            colorGrid.Columns = 4;
+
+            Color[] palette = new Color[]
+            {
+                Color.FromRgb(0xFF, 0x3B, 0x30), // iOS Red
+                Color.FromRgb(0xFF, 0xCC, 0x00), // iOS Yellow
+                Color.FromRgb(0x34, 0xC7, 0x59), // iOS Green
+                Color.FromRgb(0x5A, 0xC8, 0xFA), // iOS Teal
+                Color.FromRgb(0x00, 0x7A, 0xFF), // iOS Blue
+                Color.FromRgb(0xAF, 0x52, 0xDE), // iOS Purple
+                Color.FromRgb(0xFF, 0xFF, 0xFF), // White
+                Color.FromRgb(0x1C, 0x1C, 0x1E)  // Ink Black
+            };
+
+            for (int i = 0; i < palette.Length; i++)
+            {
+                Color c = palette[i];
+                Border outerRing = new Border();
+                outerRing.Width = 13.5;
+                outerRing.Height = 13.5;
+                outerRing.CornerRadius = new CornerRadius(7);
+                outerRing.Margin = new Thickness(0.5, 2, 0.5, 2);
+                outerRing.Padding = new Thickness(1.5);
+                outerRing.BorderThickness = new Thickness(1.5);
+                outerRing.BorderBrush = Brushes.Transparent;
+                outerRing.Cursor = Cursors.Hand;
+
+                Ellipse dot = new Ellipse();
+                dot.Fill = new SolidColorBrush(c);
+                outerRing.Child = dot;
+
+                outerRing.MouseLeftButtonDown += delegate(object s, MouseButtonEventArgs e)
+                {
+                    _controller.SetColor(c);
+                    e.Handled = true;
+                };
+                _colorSwatches.Add(new KeyValuePair<Color, Border>(c, outerRing));
+                colorGrid.Children.Add(outerRing);
+            }
+            colorTray.Child = colorGrid;
+            _bodyPanel.Children.Add(colorTray);
+
+            _bodyPanel.Children.Add(MakeIosDivider());
+
+            // Brush size capsule track
+            Border sizeTray = new Border();
+            sizeTray.Background = IosCapsuleTrack;
+            sizeTray.CornerRadius = new CornerRadius(10);
+            sizeTray.Padding = new Thickness(2, 2, 2, 2);
+
+            StackPanel sizeRow = new StackPanel();
+            sizeRow.Orientation = Orientation.Horizontal;
+            sizeRow.HorizontalAlignment = HorizontalAlignment.Center;
+
+            double[] sizes = new double[] { 3, 6, 11, 18 };
+            double[] dotVis = new double[] { 4, 6, 8.5, 11 };
+            for (int i = 0; i < sizes.Length; i++)
+            {
+                double sz = sizes[i];
+                Button sb = new Button();
+                sb.Width = 14;
+                sb.Height = 18;
+                sb.Padding = new Thickness(0);
+                sb.Margin = new Thickness(0.5, 0, 0.5, 0);
+                sb.BorderThickness = new Thickness(0);
+                sb.Background = Brushes.Transparent;
+                sb.Cursor = Cursors.Hand;
+                sb.ToolTip = string.Format("Size {0}px (or scroll wheel)", sz);
+                sb.Template = BuildRoundedButtonTemplate(7);
+
+                Ellipse dot = new Ellipse();
+                dot.Width = dotVis[i];
+                dot.Height = dotVis[i];
+                dot.Fill = Brushes.White;
+                sb.Content = dot;
+
+                sb.Click += delegate(object s, RoutedEventArgs e) { _controller.SetBrushSize(sz); };
+                _sizeButtons.Add(new KeyValuePair<double, Button>(sz, sb));
+                sizeRow.Children.Add(sb);
+            }
+            sizeTray.Child = sizeRow;
+            _bodyPanel.Children.Add(sizeTray);
+
+            _sizeLabel = new TextBlock();
+            _sizeLabel.FontSize = 9;
+            _sizeLabel.Foreground = CreateBrush(0xAA, 0xEB, 0xEB, 0xF5);
+            _sizeLabel.HorizontalAlignment = HorizontalAlignment.Center;
+            _sizeLabel.Margin = new Thickness(0, 2, 0, 1);
+            _bodyPanel.Children.Add(_sizeLabel);
+
+            _bodyPanel.Children.Add(MakeIosDivider());
+
+            // Undo / Redo circular buttons
+            UniformGrid historyGrid = new UniformGrid();
+            historyGrid.Columns = 2;
+
+            _undoBtn = MakeIosCircleBtn(
+                MakeVectorIcon("M7,7 L3,11 L7,15 M3,11 L13,11 A4,4 0 0 1 13,17 L10,17", 12, false, 1.7),
+                "Undo (Ctrl+Shift+Z / Ctrl+Z)");
+            _undoBtn.Click += delegate(object s, RoutedEventArgs e) { _controller.Undo(); };
+            historyGrid.Children.Add(_undoBtn);
+
+            _redoBtn = MakeIosCircleBtn(
+                MakeVectorIcon("M13,7 L17,11 L13,15 M17,11 L7,11 A4,4 0 0 0 7,17 L10,17", 12, false, 1.7),
+                "Redo (Ctrl+Y)");
+            _redoBtn.Click += delegate(object s, RoutedEventArgs e) { _controller.Redo(); };
+            historyGrid.Children.Add(_redoBtn);
+
+            _bodyPanel.Children.Add(historyGrid);
+
+            // Clear / Hide Ink circular buttons
+            UniformGrid viewGrid = new UniformGrid();
+            viewGrid.Columns = 2;
+
+            Button clearBtn = MakeIosCircleBtn(
+                MakeVectorIcon("M4,6 L16,6 M6,6 L7,17 L13,17 L14,6 M8,3 L12,3", 12, false, 1.6),
+                "Clear all drawings (Ctrl+Shift+C)");
+            clearBtn.Click += delegate(object s, RoutedEventArgs e) { _controller.ClearAll(); };
+            viewGrid.Children.Add(clearBtn);
+
+            _eyeBtn = MakeIosCircleBtn(
+                MakeVectorIcon("M2,10 C4.5,5.5 15.5,5.5 18,10 C15.5,14.5 4.5,14.5 2,10 Z M10,8 A2,2 0 1 0 10,12 A2,2 0 1 0 10,8 Z", 13, false, 1.6),
+                "Hide / Show ink (Ctrl+Shift+V)");
+            _eyeBtn.Click += delegate(object s, RoutedEventArgs e) { _controller.ToggleInkVisible(); };
+            viewGrid.Children.Add(_eyeBtn);
+
+            _bodyPanel.Children.Add(viewGrid);
+
+            // Board cycle pill
+            _boardBtn = MakeIosPillBtn("Glass", "Cycle board: Transparent / Dark / White", 22);
+            _boardBtn.FontSize = 9.5;
+            _boardBtn.Click += delegate(object s, RoutedEventArgs e) { _controller.CycleBoardMode(); };
+            _bodyPanel.Children.Add(_boardBtn);
+
+            // OBS Stealth pill
+            _obsBtn = MakeIosPillBtn("OBS Bar", "Hide this toolbar from OBS capture while keeping drawings visible (Ctrl+Shift+O)", 22);
+            _obsBtn.FontSize = 9.5;
+            _obsBtn.Click += delegate(object s, RoutedEventArgs e) { _controller.ToggleObsStealth(); };
+            _bodyPanel.Children.Add(_obsBtn);
+
+            // 1-click reversible Style toggle pill
+            _styleBtn = MakeIosPillBtn("iOS UI", "Switch between iOS Glass and Classic UI (reversible anytime)", 20);
+            _styleBtn.FontSize = 9;
+            _styleBtn.Foreground = CreateBrush(0xCC, 0xEB, 0xEB, 0xF5);
+            _styleBtn.Click += delegate(object s, RoutedEventArgs e) { _controller.ToggleUiStyle(); };
+            _bodyPanel.Children.Add(_styleBtn);
+
+            _bodyPanel.Children.Add(MakeIosDivider());
+
+            // Close pill
+            Button closeBtn = MakeIosPillBtn("Exit", "Quit QuickPen", 22);
+            closeBtn.FontSize = 9.5;
+            closeBtn.Foreground = CreateBrush(0xFF, 0xFF, 0x45, 0x3A);
+            closeBtn.Click += delegate(object s, RoutedEventArgs e) { _controller.Shutdown(); };
+            _bodyPanel.Children.Add(closeBtn);
+
+            root.Children.Add(_bodyPanel);
+            outer.Child = root;
+            Content = outer;
+        }
+
+        private void AddIosToolBtn(UniformGrid grid, ToolMode mode, UIElement icon, string tooltip)
+        {
+            Button btn = MakeIosCircleBtn(icon, tooltip);
+            btn.Click += delegate(object s, RoutedEventArgs e) { _controller.SetTool(mode); };
+            _toolButtons[mode] = btn;
+            grid.Children.Add(btn);
+        }
+
+        private static Button MakeIosCircleBtn(UIElement icon, string tooltip)
+        {
+            Button btn = new Button();
+            btn.Content = icon;
+            btn.ToolTip = tooltip;
+            btn.Foreground = Brushes.White;
+            btn.Background = IosGlassBtnIdle;
+            btn.BorderThickness = new Thickness(0);
+            btn.Margin = new Thickness(2);
+            btn.Width = 28;
+            btn.Height = 28;
+            btn.Cursor = Cursors.Hand;
+            btn.Template = BuildRoundedButtonTemplate(14);
+            return btn;
+        }
+
+        private static Button MakeIosPillBtn(object content, string tooltip, double height)
+        {
+            Button btn = new Button();
+            btn.Content = content;
+            btn.ToolTip = tooltip;
+            btn.Foreground = Brushes.White;
+            btn.Background = IosGlassBtnIdle;
+            btn.BorderThickness = new Thickness(0);
+            btn.Margin = new Thickness(1, 2, 1, 1);
+            btn.Height = height;
+            btn.FontFamily = new FontFamily("Segoe UI");
+            btn.FontWeight = FontWeights.Medium;
+            btn.Cursor = Cursors.Hand;
+            btn.Template = BuildRoundedButtonTemplate(height * 0.5);
+            return btn;
+        }
+
+        private static Border MakeIosDivider()
+        {
+            Border d = new Border();
+            d.Height = 1;
+            d.Background = CreateBrush(0x22, 0xFF, 0xFF, 0xFF);
+            d.Margin = new Thickness(8, 5, 8, 5);
+            return d;
+        }
+
+        private void BuildClassicUI()
         {
             Border outer = new Border();
             outer.Margin = new Thickness(10);
-            outer.Background = PanelBgBrush;
-            outer.BorderBrush = PanelBorderBrush;
+            outer.Background = ClassicPanelBgBrush;
+            outer.BorderBrush = ClassicPanelBorderBrush;
             outer.BorderThickness = new Thickness(1);
             outer.CornerRadius = new CornerRadius(14);
             outer.Padding = new Thickness(6, 7, 6, 7);
@@ -1352,7 +1881,6 @@ namespace QuickPen
             root.Orientation = Orientation.Vertical;
             root.Width = 54;
 
-            // Header / Drag handle
             DockPanel header = new DockPanel();
             header.Cursor = Cursors.SizeAll;
             header.Background = Brushes.Transparent;
@@ -1387,7 +1915,6 @@ namespace QuickPen
             header.Children.Add(grip);
             root.Children.Add(header);
 
-            // Live Mode badge (clickable to toggle Draw <-> Pass-through)
             _modeBadge = new Border();
             _modeBadge.CornerRadius = new CornerRadius(6);
             _modeBadge.Padding = new Thickness(2, 3, 2, 3);
@@ -1408,27 +1935,24 @@ namespace QuickPen
             _modeBadge.Child = _modeBadgeText;
             root.Children.Add(_modeBadge);
 
-            // Collapsible body
             _bodyPanel = new StackPanel();
             _bodyPanel.Orientation = Orientation.Vertical;
 
-            // Tools grid (2xN compact icon grid for sleek height)
             UniformGrid toolGrid = new UniformGrid();
             toolGrid.Columns = 2;
 
-            AddToolBtn(toolGrid, ToolMode.Cursor, "↖", "Cursor / Click-Through (Ctrl+Shift+D)");
-            AddToolBtn(toolGrid, ToolMode.Pen, "✎", "Pen (Ctrl+Shift+P)");
-            AddToolBtn(toolGrid, ToolMode.Highlighter, "▮", "Highlighter (Ctrl+Shift+H)");
-            AddToolBtn(toolGrid, ToolMode.Arrow, "↗", "Arrow — hold Shift to snap (Ctrl+Shift+A)");
-            AddToolBtn(toolGrid, ToolMode.Line, "╱", "Line — hold Shift to snap");
-            AddToolBtn(toolGrid, ToolMode.Rect, "▭", "Rectangle — hold Shift for square (Ctrl+Shift+R)");
-            AddToolBtn(toolGrid, ToolMode.Ellipse, "◯", "Ellipse — hold Shift for circle");
-            AddToolBtn(toolGrid, ToolMode.Text, "T", "Text (Ctrl+Shift+T)");
+            AddClassicToolBtn(toolGrid, ToolMode.Cursor, "↖", "Cursor / Click-Through (Ctrl+Shift+D)");
+            AddClassicToolBtn(toolGrid, ToolMode.Pen, "✎", "Pen (Ctrl+Shift+P)");
+            AddClassicToolBtn(toolGrid, ToolMode.Highlighter, "▮", "Highlighter (Ctrl+Shift+H)");
+            AddClassicToolBtn(toolGrid, ToolMode.Arrow, "↗", "Arrow — hold Shift to snap (Ctrl+Shift+A)");
+            AddClassicToolBtn(toolGrid, ToolMode.Line, "╱", "Line — hold Shift to snap");
+            AddClassicToolBtn(toolGrid, ToolMode.Rect, "▭", "Rectangle — hold Shift for square (Ctrl+Shift+R)");
+            AddClassicToolBtn(toolGrid, ToolMode.Ellipse, "◯", "Ellipse — hold Shift for circle");
+            AddClassicToolBtn(toolGrid, ToolMode.Text, "T", "Text (Ctrl+Shift+T)");
 
             _bodyPanel.Children.Add(toolGrid);
 
-            // Eraser full-width button
-            Button eraserBtn = MakeActionBtn("⌫ Erase", "Eraser — click or drag over strokes (Ctrl+Shift+E)");
+            Button eraserBtn = MakeClassicActionBtn("⌫ Erase", "Eraser — click or drag over strokes (Ctrl+Shift+E)");
             eraserBtn.Height = 24;
             eraserBtn.FontSize = 10;
             eraserBtn.Margin = new Thickness(1, 2, 1, 2);
@@ -1436,23 +1960,22 @@ namespace QuickPen
             _toolButtons[ToolMode.Eraser] = eraserBtn;
             _bodyPanel.Children.Add(eraserBtn);
 
-            _bodyPanel.Children.Add(MakeDivider());
+            _bodyPanel.Children.Add(MakeClassicDivider());
 
-            // 8 Color swatches (2x4)
             UniformGrid colorGrid = new UniformGrid();
             colorGrid.Columns = 4;
             colorGrid.Margin = new Thickness(0, 1, 0, 2);
 
             Color[] palette = new Color[]
             {
-                Color.FromRgb(0xFF, 0x3B, 0x30), // Red
-                Color.FromRgb(0xFF, 0xD6, 0x0A), // Yellow
-                Color.FromRgb(0x30, 0xD1, 0x58), // Green
-                Color.FromRgb(0x32, 0xAD, 0xE6), // Cyan
-                Color.FromRgb(0x0A, 0x84, 0xFF), // Blue
-                Color.FromRgb(0xBF, 0x5A, 0xF2), // Magenta
-                Color.FromRgb(0xFF, 0xFF, 0xFF), // White
-                Color.FromRgb(0x11, 0x11, 0x11)  // Black
+                Color.FromRgb(0xFF, 0x3B, 0x30),
+                Color.FromRgb(0xFF, 0xCC, 0x00),
+                Color.FromRgb(0x34, 0xC7, 0x59),
+                Color.FromRgb(0x5A, 0xC8, 0xFA),
+                Color.FromRgb(0x00, 0x7A, 0xFF),
+                Color.FromRgb(0xAF, 0x52, 0xDE),
+                Color.FromRgb(0xFF, 0xFF, 0xFF),
+                Color.FromRgb(0x1C, 0x1C, 0x1E)
             };
 
             for (int i = 0; i < palette.Length; i++)
@@ -1477,9 +2000,8 @@ namespace QuickPen
             }
             _bodyPanel.Children.Add(colorGrid);
 
-            _bodyPanel.Children.Add(MakeDivider());
+            _bodyPanel.Children.Add(MakeClassicDivider());
 
-            // 4 Brush sizes + live px label
             StackPanel sizeRow = new StackPanel();
             sizeRow.Orientation = Orientation.Horizontal;
             sizeRow.HorizontalAlignment = HorizontalAlignment.Center;
@@ -1520,56 +2042,58 @@ namespace QuickPen
             _sizeLabel.Margin = new Thickness(0, 0, 0, 2);
             _bodyPanel.Children.Add(_sizeLabel);
 
-            _bodyPanel.Children.Add(MakeDivider());
+            _bodyPanel.Children.Add(MakeClassicDivider());
 
-            // Undo / Redo
             UniformGrid historyGrid = new UniformGrid();
             historyGrid.Columns = 2;
 
-            _undoBtn = MakeActionBtn("↶", "Undo (Ctrl+Shift+Z / Ctrl+Z)");
+            _undoBtn = MakeClassicActionBtn("↶", "Undo (Ctrl+Shift+Z / Ctrl+Z)");
             _undoBtn.Click += delegate(object s, RoutedEventArgs e) { _controller.Undo(); };
             historyGrid.Children.Add(_undoBtn);
 
-            _redoBtn = MakeActionBtn("↷", "Redo (Ctrl+Y)");
+            _redoBtn = MakeClassicActionBtn("↷", "Redo (Ctrl+Y)");
             _redoBtn.Click += delegate(object s, RoutedEventArgs e) { _controller.Redo(); };
             historyGrid.Children.Add(_redoBtn);
 
             _bodyPanel.Children.Add(historyGrid);
 
-            // Clear / Hide Ink
             UniformGrid viewGrid = new UniformGrid();
             viewGrid.Columns = 2;
 
-            Button clearBtn = MakeActionBtn("🗑", "Clear all drawings (Ctrl+Shift+C)");
+            Button clearBtn = MakeClassicActionBtn("🗑", "Clear all drawings (Ctrl+Shift+C)");
             clearBtn.Click += delegate(object s, RoutedEventArgs e) { _controller.ClearAll(); };
             viewGrid.Children.Add(clearBtn);
 
-            _eyeBtn = MakeActionBtn("👁", "Hide / Show ink (Ctrl+Shift+V)");
+            _eyeBtn = MakeClassicActionBtn("👁", "Hide / Show ink (Ctrl+Shift+V)");
             _eyeBtn.Click += delegate(object s, RoutedEventArgs e) { _controller.ToggleInkVisible(); };
             viewGrid.Children.Add(_eyeBtn);
 
             _bodyPanel.Children.Add(viewGrid);
 
-            // Board cycle button
-            _boardBtn = MakeActionBtn("Transp.", "Cycle board: Transparent / Dark / White");
+            _boardBtn = MakeClassicActionBtn("Transp.", "Cycle board: Transparent / Dark / White");
             _boardBtn.Height = 22;
             _boardBtn.FontSize = 9.5;
             _boardBtn.Margin = new Thickness(1, 2, 1, 1);
             _boardBtn.Click += delegate(object s, RoutedEventArgs e) { _controller.CycleBoardMode(); };
             _bodyPanel.Children.Add(_boardBtn);
 
-            // OBS Stealth bar toggle
-            _obsBtn = MakeActionBtn("OBS Bar", "Hide this toolbar from OBS capture while keeping drawings visible (Ctrl+Shift+O)");
+            _obsBtn = MakeClassicActionBtn("OBS Bar", "Hide this toolbar from OBS capture while keeping drawings visible (Ctrl+Shift+O)");
             _obsBtn.Height = 22;
             _obsBtn.FontSize = 9.5;
-            _obsBtn.Margin = new Thickness(1, 1, 1, 2);
+            _obsBtn.Margin = new Thickness(1, 1, 1, 1);
             _obsBtn.Click += delegate(object s, RoutedEventArgs e) { _controller.ToggleObsStealth(); };
             _bodyPanel.Children.Add(_obsBtn);
 
-            _bodyPanel.Children.Add(MakeDivider());
+            _styleBtn = MakeClassicActionBtn("Classic", "Switch to iOS Glass UI");
+            _styleBtn.Height = 20;
+            _styleBtn.FontSize = 9;
+            _styleBtn.Margin = new Thickness(1, 1, 1, 2);
+            _styleBtn.Click += delegate(object s, RoutedEventArgs e) { _controller.ToggleUiStyle(); };
+            _bodyPanel.Children.Add(_styleBtn);
 
-            // Close button
-            Button closeBtn = MakeActionBtn("✕ Exit", "Quit QuickPen");
+            _bodyPanel.Children.Add(MakeClassicDivider());
+
+            Button closeBtn = MakeClassicActionBtn("✕ Exit", "Quit QuickPen");
             closeBtn.Height = 22;
             closeBtn.FontSize = 9.5;
             closeBtn.Foreground = CreateBrush(0xFF, 0xFC, 0xA5, 0xA5);
@@ -1581,9 +2105,9 @@ namespace QuickPen
             Content = outer;
         }
 
-        private void AddToolBtn(UniformGrid grid, ToolMode mode, string symbol, string tooltip)
+        private void AddClassicToolBtn(UniformGrid grid, ToolMode mode, string symbol, string tooltip)
         {
-            Button btn = MakeActionBtn(symbol, tooltip);
+            Button btn = MakeClassicActionBtn(symbol, tooltip);
             btn.Height = 25;
             btn.FontSize = 13;
             btn.Click += delegate(object s, RoutedEventArgs e) { _controller.SetTool(mode); };
@@ -1591,7 +2115,7 @@ namespace QuickPen
             grid.Children.Add(btn);
         }
 
-        private static Button MakeActionBtn(string content, string tooltip)
+        private static Button MakeClassicActionBtn(string content, string tooltip)
         {
             Button btn = new Button();
             btn.Content = content;
@@ -1624,7 +2148,7 @@ namespace QuickPen
             return btn;
         }
 
-        private static Border MakeDivider()
+        private static Border MakeClassicDivider()
         {
             Border d = new Border();
             d.Height = 1;
@@ -1653,7 +2177,7 @@ namespace QuickPen
             Trigger hover = new Trigger();
             hover.Property = UIElement.IsMouseOverProperty;
             hover.Value = true;
-            Setter hoverOpacity = new Setter(UIElement.OpacityProperty, 0.85, "bd");
+            Setter hoverOpacity = new Setter(UIElement.OpacityProperty, 0.82, "bd");
             hover.Setters.Add(hoverOpacity);
             template.Triggers.Add(hover);
 
@@ -1662,16 +2186,32 @@ namespace QuickPen
 
         public void RefreshUI()
         {
+            bool isIos = (_controller.CurrentUiStyle == UiStyle.Ios);
             ToolMode cur = _controller.CurrentTool;
             bool isDraw = (cur != ToolMode.Cursor);
 
-            _modeBadge.Background = isDraw ? DrawBadgeBrush : CursorBadgeBrush;
-            _modeBadgeText.Text = isDraw ? "DRAW" : "PASS";
+            if (isIos)
+            {
+                _modeBadge.Background = isDraw ? IosDrawBadgeBrush : IosPassBadgeBrush;
+                _modeBadgeText.Text = isDraw ? "Draw" : "Pass";
+                if (_modeDot != null)
+                {
+                    _modeDot.Fill = isDraw ? Brushes.White : CreateBrush(0xAA, 0xEB, 0xEB, 0xF5);
+                }
+            }
+            else
+            {
+                _modeBadge.Background = isDraw ? ClassicDrawBadgeBrush : ClassicCursorBadgeBrush;
+                _modeBadgeText.Text = isDraw ? "DRAW" : "PASS";
+            }
+
+            Brush accent = isIos ? IosAccentBrush : ClassicAccentBrush;
+            Brush idleBg = isIos ? IosGlassBtnIdle : CreateBrush(0x18, 0xFF, 0xFF, 0xFF);
 
             foreach (KeyValuePair<ToolMode, Button> kv in _toolButtons)
             {
                 bool active = (kv.Key == cur);
-                kv.Value.Background = active ? AccentBrush : CreateBrush(0x18, 0xFF, 0xFF, 0xFF);
+                kv.Value.Background = active ? accent : idleBg;
             }
 
             Color activeColor = _controller.CurrentColor;
@@ -1679,8 +2219,16 @@ namespace QuickPen
             {
                 KeyValuePair<Color, Border> pair = _colorSwatches[i];
                 bool selected = (pair.Key.R == activeColor.R && pair.Key.G == activeColor.G && pair.Key.B == activeColor.B);
-                pair.Value.BorderBrush = selected ? Brushes.White : CreateBrush(0x55, 0xFF, 0xFF, 0xFF);
-                pair.Value.BorderThickness = selected ? new Thickness(2.2) : new Thickness(1.0);
+                if (isIos)
+                {
+                    pair.Value.BorderBrush = selected ? Brushes.White : Brushes.Transparent;
+                    pair.Value.BorderThickness = selected ? new Thickness(1.6) : new Thickness(1.0);
+                }
+                else
+                {
+                    pair.Value.BorderBrush = selected ? Brushes.White : CreateBrush(0x55, 0xFF, 0xFF, 0xFF);
+                    pair.Value.BorderThickness = selected ? new Thickness(2.2) : new Thickness(1.0);
+                }
             }
 
             double sz = _controller.BrushSize;
@@ -1688,43 +2236,49 @@ namespace QuickPen
             {
                 KeyValuePair<double, Button> pair = _sizeButtons[i];
                 bool selected = Math.Abs(pair.Key - sz) < 0.75;
-                pair.Value.Background = selected ? AccentBrush : ButtonIdleBrush;
+                pair.Value.Background = selected ? accent : ButtonIdleBrush;
             }
             _sizeLabel.Text = string.Format("{0:0.#} px", sz);
 
             _undoBtn.IsEnabled = _controller.CanUndo;
-            _undoBtn.Opacity = _controller.CanUndo ? 1.0 : 0.35;
+            _undoBtn.Opacity = _controller.CanUndo ? 1.0 : 0.32;
             _redoBtn.IsEnabled = _controller.CanRedo;
-            _redoBtn.Opacity = _controller.CanRedo ? 1.0 : 0.35;
+            _redoBtn.Opacity = _controller.CanRedo ? 1.0 : 0.32;
 
-            _eyeBtn.Background = _controller.InkVisible ? CreateBrush(0x18, 0xFF, 0xFF, 0xFF) : CreateBrush(0xAA, 0xD9, 0x77, 0x06);
+            _eyeBtn.Background = _controller.InkVisible ? idleBg : (isIos ? IosWarnAmber : CreateBrush(0xAA, 0xD9, 0x77, 0x06));
 
             BoardMode bm = _controller.CurrentBoardMode;
             if (bm == BoardMode.Transparent)
             {
-                _boardBtn.Content = "Transp.";
-                _boardBtn.Background = CreateBrush(0x18, 0xFF, 0xFF, 0xFF);
+                _boardBtn.Content = isIos ? "Clear Bg" : "Transp.";
+                _boardBtn.Background = idleBg;
             }
             else if (bm == BoardMode.DarkBoard)
             {
                 _boardBtn.Content = "Dark Bg";
-                _boardBtn.Background = CreateBrush(0xFF, 0x1F, 0x29, 0x37);
+                _boardBtn.Background = CreateBrush(0xFF, 0x2C, 0x2C, 0x2E);
             }
             else
             {
                 _boardBtn.Content = "White Bg";
-                _boardBtn.Background = CreateBrush(0xFF, 0x47, 0x55, 0x69);
+                _boardBtn.Background = CreateBrush(0xFF, 0x63, 0x63, 0x66);
             }
 
             if (_controller.ObsStealth)
             {
-                _obsBtn.Content = "OBS: HIDE";
+                _obsBtn.Content = "OBS: Hide";
                 _obsBtn.Background = StealthOnBrush;
             }
             else
             {
-                _obsBtn.Content = "OBS: SHOW";
-                _obsBtn.Background = CreateBrush(0x18, 0xFF, 0xFF, 0xFF);
+                _obsBtn.Content = "OBS: Show";
+                _obsBtn.Background = idleBg;
+            }
+
+            if (_styleBtn != null)
+            {
+                _styleBtn.Content = isIos ? "UI: iOS" : "UI: Classic";
+                _styleBtn.Background = idleBg;
             }
         }
     }
